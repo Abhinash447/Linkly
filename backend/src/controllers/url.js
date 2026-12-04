@@ -1,5 +1,7 @@
 const { pool } = require("../config/db");
 const crypto = require("crypto");
+const redis = require("../redis");
+const { json } = require("stream/consumers");
 
 const alphabet =
   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -47,7 +49,7 @@ const handleCreateShortUrl = async (req, res) => {
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const short_code = generateBase62Standard(6);
+      const short_code = generateBase62Standard();
 
       const insertQuery = `
         INSERT INTO short_urls (original_url, short_code, created_at, user_id)
@@ -82,29 +84,32 @@ const handleCreateShortUrl = async (req, res) => {
   }
 };
 
+const REDIRECT_TTL_SECONDS = 60;
+
 const handleRedirectURL = async (req, res) => {
   const { short_code } = req.params;
-  let client;
-  let transactionStarted = false;
+  const cacheKey = `short:${short_code}`;
 
   try {
-    client = await pool.connect();
+    // 1. Try the cache first (if Redis is down, fall through to the DB)
+    try {
+      const cached = await redis.get(cacheKey);
 
-    await client.query("BEGIN");
-    transactionStarted = true;
+      if (cached) {
+        const { id, original_url } = JSON.parse(cached);
 
-    const result = await client.query(
-      `UPDATE short_urls
-             SET clicks_count = clicks_count + 1
-             WHERE short_code = $1
-             RETURNING id, original_url`,
+        return res.redirect(302, original_url);
+      }
+    } catch (cacheErr) {
+      console.error("Cache read Failed:", cacheErr);
+    }
+
+    const result = await pool.query(
+      `SELECT id, original_url FROM short_urls WHERE short_code = $1`,
       [short_code],
     );
 
     if (result.rows.length === 0) {
-      await client.query("ROLLBACK");
-      transactionStarted = false;
-
       return res.status(404).json({
         error: "Short URL not found!",
       });
@@ -112,35 +117,26 @@ const handleRedirectURL = async (req, res) => {
 
     const { id, original_url } = result.rows[0];
 
-    const country = null;
+    try {
+      await redis.set(
+        cacheKey,
+        JSON.stringify({ id, original_url }),
+        "EX",
+        REDIRECT_TTL_SECONDS,
+      );
 
-    await client.query(
-      `INSERT INTO click_events
-                (short_url_id, clicked_at, country)
-             VALUES ($1, NOW(), $2)`,
-      [id, country],
-    );
-
-    await client.query("COMMIT");
-    transactionStarted = false;
+      const value = await redis.get(cacheKey);
+    } catch (cacheErr) {
+      console.error("Cache write failed:", cacheErr);
+    }
 
     return res.redirect(302, original_url);
   } catch (err) {
-    if (client && transactionStarted) {
-      try {
-        await client.query("ROLLBACK");
-      } catch (rollbackErr) {
-        console.error("Rollback failed:", rollbackErr);
-      }
-    }
-
-    console.error("Redirect tracking failed:", err);
+    console.error("Redirect failed:", err);
 
     return res.status(500).json({
       error: "Internal server error",
     });
-  } finally {
-    client?.release();
   }
 };
 
@@ -177,14 +173,30 @@ const handleDeleteUrl = async (req, res) => {
   }
 };
 
+const ANALYTICS_TTL_SECONDS = 60;
+
 const handleGetAnalytics = async (req, res) => {
   const { short_code } = req.params;
+  const cacheKey = `analytics:${req.user.id}:{short_code}`;
 
   try {
+    // Try cache first (fall though to DB if redis falls)
+    try {
+      const cached = await redis.get(cacheKey);
+
+      if (cached) {
+        res.set("X-Cache", "HIT");
+        return res.json(JSON.parse(cached));
+      }
+    } catch (cacheErr) {
+      console.error('Analytics cache read faild:', cacheErr.message);
+    }
+
+    // Cache miss: query the DB
     const metadataResult = await pool.query(
       `SELECT id, clicks_count
-             FROM short_urls
-             WHERE short_code = $1 AND user_id = $2`,
+      FROM short_urls
+      WHERE short_code = $1 AND user_id = $2`,
       [short_code, req.user.id],
     );
 
@@ -220,12 +232,27 @@ const handleGetAnalytics = async (req, res) => {
       ),
     ]);
 
-    return res.json({
+    const payload = {
       shortCode: short_code,
-      totalClicks: clicks_count,
+      totalClickes: clicks_count,
       clicksByCountry: countryResult.rows,
       clicksByDay: dailyResult.rows,
-    });
+    }
+
+    // save to cache
+    try {
+      await redis.set(
+        cacheKey,
+        JSON.stringify(payload),
+        "EX", 
+        ANALYTICS_TTL_SECONDS
+      )
+    } catch (cacheErr) {
+      console.error("Analytics cache write failed:", cacheErr);
+    }
+
+    res.set("X-Cache", "MISS");
+    return res.json(payload);
   } catch (err) {
     console.error("Analytics error:", err);
 
@@ -235,8 +262,24 @@ const handleGetAnalytics = async (req, res) => {
   }
 };
 
+const URLS_TTL_SECONDS = 60;
+
 const handleGetAllUrls = async (req, res) => {
+  const cacheKey = `urls:${req.user.id}`;
+
   try {
+    // 1. Try cache first
+    try {
+      const cached = await redis.get(cacheKey);
+      if (cached) {
+        res.set("X-Cache", "HIT");
+        return res.json(JSON.parse(cached));
+      }
+    } catch (cacheErr) {
+      console.error("URLs cache read failed:", cacheErr.message);
+    }
+
+    // 2. Cache miss: query the DB
     const result = await pool.query(
       `SELECT original_url, short_code, created_at, clicks_count
        FROM short_urls
@@ -252,9 +295,18 @@ const handleGetAllUrls = async (req, res) => {
       clicks: row.clicks_count,
     }));
 
+    // 3. Store in cache
+    try {
+      await redis.set(cacheKey, JSON.stringify(urls), "EX", URLS_TTL_SECONDS);
+    } catch (cacheErr) {
+      console.error("URLs cache write failed:", cacheErr.message);
+    }
+
+    res.set("X-Cache", "MISS");
     return res.json(urls);
   } catch (err) {
-    return res.status(500).json({ error: err.message || err });
+    console.error("Get all URLs error:", err);
+    return res.status(500).json({ error: "Internal server error" });
   }
 };
 
