@@ -7,7 +7,7 @@ A full-stack URL shortener with Redis caching, Redis-based rate limiting, and pe
 
 ![Dashboard](./screenshots/dashboard.png)
 ![Analytics](./screenshots/analytics.png)
-
+![Profile](./screenshorts/profile.png)
 ## Features
 
 - Create short links with validated URLs and collision-safe 6-character base62 codes
