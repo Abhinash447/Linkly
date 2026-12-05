@@ -19,7 +19,7 @@ app.use(cors());
 
 // Routes
 // Support the configured /api base URL while keeping existing root-level short links valid.
-app.use("/api", urlRoutes);
+// app.use("/api", urlRoutes);
 app.use("/", urlRoutes);
 app.use("/api/auth", authRoutes);
 

@@ -3,7 +3,7 @@
 A full-stack URL shortener with Redis caching, Redis-based rate limiting, and per-link click analytics (total clicks, country, daily trend).
 
 **Live demo:** https://trylinklygo.vercel.app
-**Backend API:** https://linkly-jt8v.onrender.com/api
+**Backend API:** https://linkly-jt8v.onrender.com
 
 ![Dashboard](./screenshots/dashboard.png)
 ![Analytics](./screenshots/analytics.png)
