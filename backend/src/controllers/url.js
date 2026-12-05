@@ -2,6 +2,7 @@ const { pool } = require("../config/db");
 const crypto = require("crypto");
 const redis = require("../redis");
 const { json } = require("stream/consumers");
+const geoip = require("geoip-lite");
 
 const alphabet =
   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -84,39 +85,73 @@ const handleCreateShortUrl = async (req, res) => {
   }
 };
 
+// Country
+const getCountry = (req) => {
+  const ip = req.ip; // needs app.set("trust proxy", 1) when deployed
+  const geo = geoip.lookup(ip);
+  return geo?.country || null;
+}
+
 const REDIRECT_TTL_SECONDS = 60;
+
+// Records a click in one atomic statement
+
+const trackClick = async (id, country = null) => {
+  try {
+    await pool.query(
+      `UPDATE short_urls
+       SET clicks_count = clicks_count + 1
+       WHERE id = $1
+       RETURNING id, clicks_count`,
+      [id],
+    );
+
+    await pool.query(
+      `INSERT INTO click_events
+       (short_url_id, clicked_at, country)
+       VALUES ($1, NOW(), $2)
+       RETURNING *`,
+      [id, country],
+    );
+  } catch (err) {
+    console.error("Click tracking failed:", err.message);
+  }
+};
+
 
 const handleRedirectURL = async (req, res) => {
   const { short_code } = req.params;
   const cacheKey = `short:${short_code}`;
-
+  const country = getCountry(req); // from the geoip step, or just use null for now
   try {
-    // 1. Try the cache first (if Redis is down, fall through to the DB)
+    // 1. Cache first
     try {
       const cached = await redis.get(cacheKey);
 
       if (cached) {
         const { id, original_url } = JSON.parse(cached);
 
+        await trackClick(id, country); // cache hit: no await, don't slow the redirect
+
         return res.redirect(302, original_url);
       }
     } catch (cacheErr) {
-      console.error("Cache read Failed:", cacheErr);
+      console.error("Cache read failed:", cacheErr.message);
     }
 
+    // 2. Cache miss: database
     const result = await pool.query(
       `SELECT id, original_url FROM short_urls WHERE short_code = $1`,
       [short_code],
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({
-        error: "Short URL not found!",
-      });
+      return res.status(404).json({ error: "Short URL not found!" });
     }
 
     const { id, original_url } = result.rows[0];
 
+    // 3. Save to cache
     try {
       await redis.set(
         cacheKey,
@@ -124,22 +159,17 @@ const handleRedirectURL = async (req, res) => {
         "EX",
         REDIRECT_TTL_SECONDS,
       );
-
-      const value = await redis.get(cacheKey);
     } catch (cacheErr) {
-      console.error("Cache write failed:", cacheErr);
+      console.error("Cache write failed:", cacheErr.message);
     }
 
+    await trackClick(id, country); // cache miss: also count it
     return res.redirect(302, original_url);
   } catch (err) {
     console.error("Redirect failed:", err);
-
-    return res.status(500).json({
-      error: "Internal server error",
-    });
+    return res.status(500).json({ error: "Internal server error" });
   }
 };
-
 
 const handleDeleteUrl = async (req, res) => {
   const { short_code } = req.params;

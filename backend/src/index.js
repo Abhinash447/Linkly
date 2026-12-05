@@ -9,6 +9,8 @@ const authRoutes = require("./routes/authRoutes");
 const app = express();
 const PORT = process.env.PORT || 8000;
 
+app.set("trust proxy", 1);
+
 // Middlewares
 app.use(express.json());
 // `extended` is the Express option that enables URL-encoded form parsing.
