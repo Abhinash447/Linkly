@@ -5,11 +5,16 @@ const { authenticate } = require("../middleware/authMiddleware");
 const rateLimiter = require("../middleware/rateLimiter.js");
 
 
-router.post(
-    "/signup",
-    rateLimiter({keyPrefix: "signup", limit: 15, windowSeconds: 60}),
-    handleSignup
-);
+// router.post(
+//     "/signup",
+//     rateLimiter({keyPrefix: "signup", limit: 15, windowSeconds: 60}),
+//     handleSignup
+// );
+
+router.post("/signup", (req, res, next) => {
+  console.log("Signup route is hitting", req.method);
+  next();
+})
 
 router.post(
   "/login",

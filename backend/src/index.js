@@ -37,8 +37,9 @@ app.get("/health", async (req, res) => {
   }
 })
 
+
 app.use("/", urlRoutes);
-app.use("/api/auth", authRoutes);
+app.use("/auth", authRoutes);
 
 // Server is running
 app.listen(PORT, () => {
