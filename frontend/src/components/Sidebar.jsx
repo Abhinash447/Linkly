@@ -93,6 +93,7 @@ function Sidebar() {
               aria-expanded={isAccountMenuOpen}
               aria-haspopup="menu"
               title={user.email}
+              style={{backgroundColor: b}}
             >
               <span className="account-avatar">{userInitial}</span>
               {isExpanded && <span className="account-user-label">{user.email}</span>}
